@@ -1,0 +1,52 @@
+name: Publish the update
+
+# Puts the files of this branch into the release "mintos27-updates", where computers with MintOS 27 look for updates.
+# tools/publish-update.sh in the MintOS 27 project makes this branch. Nothing gets into the release without the signature
+# of MintOS's key, and the computers check it once more with the key they have built in.
+on:
+  push:
+    branches: [updates-27]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: updates-27
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the signature, and the size and sum of every package
+        run: |
+          openssl dgst -sha384 -verify mintos-2027.pem -signature update.json.sig update.json
+          python3 - <<'X'
+          import hashlib, json, sys
+          with open("update.json", encoding="utf-8") as f:
+              said = json.load(f)
+          for p in said["packages"]:
+              with open(p["file"], "rb") as f:
+                  data = f.read()
+              if len(data) != p["size"] or hashlib.sha256(data).hexdigest() != p["sha256"]:
+                  sys.exit(p["file"] + " is not what update.json describes")
+              print("good:", p["file"])
+          X
+      # The new packages first, then the description that names them, and the old packages last: so a computer that asks in
+      # between always finds what belongs together
+      - name: Put them into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: mintos27-updates
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target main --title "MintOS 27 updates" --notes-file notes.md
+          gh release upload "$TAG" *.pkg.tar.zst --clobber
+          gh release upload "$TAG" update.json update.json.sig --clobber
+          gh release edit "$TAG" --title "MintOS 27 updates" --notes-file notes.md
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep 'pkg\.tar\.zst$' | while read -r name; do
+            [ -e "$name" ] || gh release delete-asset "$TAG" "$name" --yes
+          done
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.size) \(.name)"'
